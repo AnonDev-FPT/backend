@@ -39,7 +39,7 @@ public class DisputeRefundServiceImpl implements DisputeRefundService {
     private final MonthlyQuotaLedgerRepository quotaLedgerRepository;
     private final WalletTransactionRepository walletTransactionRepository;
     private final UserRepository userRepository;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     @Override
     @Transactional

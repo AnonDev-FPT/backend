@@ -22,6 +22,9 @@ public interface TournamentSubmissionRepository extends JpaRepository<Tournament
     @Query("SELECT COUNT(DISTINCT s.problemId) FROM TournamentSubmission s WHERE s.tournamentId = :tournamentId AND s.candidateId = :candidateId AND s.verdict = 'ACCEPTED'")
     long countDistinctSolvedProblems(@Param("tournamentId") UUID tournamentId, @Param("candidateId") UUID candidateId);
 
+    @Query("SELECT s.candidateId, COUNT(DISTINCT s.problemId) FROM TournamentSubmission s WHERE s.tournamentId = :tournamentId AND s.verdict = 'ACCEPTED' GROUP BY s.candidateId")
+    List<Object[]> countDistinctSolvedProblemsByTournament(@Param("tournamentId") UUID tournamentId);
+
     long countByTournamentIdAndProblemIdAndCandidateIdAndVerdictNot(
             UUID tournamentId, UUID problemId, UUID candidateId, String verdict);
 }

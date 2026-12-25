@@ -23,7 +23,10 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -79,18 +82,37 @@ public class TournamentServiceImpl implements TournamentService {
         return submitSolution(id, problemId, resolveUser(userEmail).getId(), request);
     }
 
+    private Map<UUID, Long> toCountMap(List<Object[]> rows) {
+        Map<UUID, Long> map = new HashMap<>();
+        if (rows != null) {
+            for (Object[] row : rows) {
+                map.put((UUID) row[0], ((Number) row[1]).longValue());
+            }
+        }
+        return map;
+    }
+
     @Override
     @Transactional(readOnly = true)
     public List<TournamentSummaryDto> getAllTournaments(UUID candidateId) {
         Instant now = Instant.now();
         List<CodingTournament> tournaments = tournamentRepository.findAll();
+        if (tournaments.isEmpty()) {
+            return List.of();
+        }
+
+        List<UUID> tournamentIds = tournaments.stream().map(CodingTournament::getId).toList();
+        Map<UUID, Long> participantCounts = toCountMap(participantRepository.countByTournamentIds(tournamentIds));
+        Map<UUID, Long> problemCounts = toCountMap(problemRepository.countByTournamentIds(tournamentIds));
+        Set<UUID> registeredIds = candidateId != null
+                ? participantRepository.findRegisteredTournamentIds(candidateId, tournamentIds)
+                : Set.of();
 
         return tournaments.stream().map(t -> {
             String dynamicStatus = resolveStatus(t, now);
-            long participants = participantRepository.countByTournamentId(t.getId());
-            long problems = problemRepository.countByTournamentId(t.getId());
-            boolean isRegistered = candidateId != null &&
-                    participantRepository.existsByTournamentIdAndCandidateId(t.getId(), candidateId);
+            long participants = participantCounts.getOrDefault(t.getId(), 0L);
+            long problems = problemCounts.getOrDefault(t.getId(), 0L);
+            boolean isRegistered = registeredIds.contains(t.getId());
 
             return TournamentSummaryDto.builder()
                     .id(t.getId())
@@ -323,16 +345,27 @@ public class TournamentServiceImpl implements TournamentService {
         }
 
         List<TournamentParticipant> participants = participantRepository.findLeaderboard(tournamentId);
+        if (participants.isEmpty()) {
+            return List.of();
+        }
+
+        Map<UUID, Long> solvedCounts = toCountMap(submissionRepository.countDistinctSolvedProblemsByTournament(tournamentId));
+        List<UUID> candidateIds = participants.stream()
+                .map(TournamentParticipant::getCandidateId)
+                .distinct()
+                .toList();
+        Map<UUID, String> candidateCodeMap = blindProfileRepository.findAllById(candidateIds).stream()
+                .collect(Collectors.toMap(CandidateBlindProfile::getCandidateId, CandidateBlindProfile::getCandidateCode));
 
         List<TournamentLeaderboardDto> leaderboard = new ArrayList<>();
         int rank = 1;
         for (TournamentParticipant p : participants) {
-            long solvedCount = submissionRepository.countDistinctSolvedProblems(
-                    tournamentId, p.getCandidateId());
+            long solvedCount = solvedCounts.getOrDefault(p.getCandidateId(), 0L);
 
-            String candidateCode = blindProfileRepository.findById(p.getCandidateId())
-                    .map(CandidateBlindProfile::getCandidateCode)
-                    .orElse("CAND-" + p.getCandidateId().toString().substring(0, 5).toUpperCase());
+            String candidateCode = candidateCodeMap.getOrDefault(
+                    p.getCandidateId(),
+                    "CAND-" + p.getCandidateId().toString().substring(0, 5).toUpperCase()
+            );
 
             leaderboard.add(TournamentLeaderboardDto.builder()
                     .rank(rank++)

@@ -30,7 +30,7 @@ public class CandidateProfileServiceImpl implements CandidateProfileService {
     private final IdentityVaultRepository identityVaultRepository;
     private final AiSanitizerService aiSanitizerService;
     private final UserRepository userRepository;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     @Override
     @Transactional(readOnly = true)

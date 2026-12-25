@@ -8,8 +8,10 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 @Repository
@@ -25,6 +27,12 @@ public interface TournamentParticipantRepository extends JpaRepository<Tournamen
 
     boolean existsByTournamentIdAndCandidateId(UUID tournamentId, UUID candidateId);
     long countByTournamentId(UUID tournamentId);
+
+    @Query("SELECT p.tournamentId, COUNT(p) FROM TournamentParticipant p WHERE p.tournamentId IN :tournamentIds GROUP BY p.tournamentId")
+    List<Object[]> countByTournamentIds(@Param("tournamentIds") Collection<UUID> tournamentIds);
+
+    @Query("SELECT p.tournamentId FROM TournamentParticipant p WHERE p.candidateId = :candidateId AND p.tournamentId IN :tournamentIds")
+    Set<UUID> findRegisteredTournamentIds(@Param("candidateId") UUID candidateId, @Param("tournamentIds") Collection<UUID> tournamentIds);
 
     @Query("SELECT p FROM TournamentParticipant p WHERE p.tournamentId = :tournamentId AND p.isDisqualified = false ORDER BY p.totalScore DESC, p.penaltySeconds ASC")
     List<TournamentParticipant> findLeaderboard(@Param("tournamentId") UUID tournamentId);

@@ -1,5 +1,6 @@
 package com.anondev.platform.common;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.HashMap;
 import java.util.Map;
 
+@Slf4j
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
@@ -159,10 +161,11 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ApiResponse<Object>> handleGenericException(Exception ex) {
+        log.error("Unhandled server exception", ex);
         ApiResponse<Object> response = ApiResponse.builder()
                 .success(false)
-                .message(ex.getMessage() != null ? ex.getMessage() : "Internal server error")
-                .data(null)
+                .message("Internal server error")
+                .data(Map.of("errorCode", "INTERNAL_ERROR"))
                 .build();
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(response);
     }

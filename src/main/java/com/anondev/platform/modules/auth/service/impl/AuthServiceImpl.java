@@ -20,7 +20,8 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.Random;
+import java.security.SecureRandom;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +33,18 @@ public class AuthServiceImpl implements AuthService {
     private final CompanyRepository companyRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
+    private String generateUniqueCandidateCode() {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            String code = "CAND-" + String.format("%05d", SECURE_RANDOM.nextInt(90000) + 10000);
+            if (!blindProfileRepository.existsByCandidateCode(code)) {
+                return code;
+            }
+        }
+        return "CAND-" + String.format("%06d", SECURE_RANDOM.nextInt(900000) + 100000);
+    }
 
     @Override
     @Transactional
@@ -52,8 +65,8 @@ public class AuthServiceImpl implements AuthService {
                 .build();
         user = userRepository.save(user);
 
-        // Auto-generate candidate code CAND-xxxxx
-        String candidateCode = "CAND-" + String.format("%05d", new Random().nextInt(90000) + 10000);
+        // Auto-generate unique candidate code CAND-xxxxx
+        String candidateCode = generateUniqueCandidateCode();
 
         CandidateBlindProfile blindProfile = CandidateBlindProfile.builder()
                 .candidateId(user.getId())
@@ -134,6 +147,10 @@ public class AuthServiceImpl implements AuthService {
             throw new BusinessException("Invalid email or password");
         }
 
+        if ("BANNED".equalsIgnoreCase(user.getAccountStatus()) || "RESTRICTED".equalsIgnoreCase(user.getAccountStatus())) {
+            throw new BusinessException("Account is currently " + user.getAccountStatus().toLowerCase() + ". Please contact support.");
+        }
+
         String candidateCode = null;
         if ("CANDIDATE".equals(user.getRole())) {
             candidateCode = blindProfileRepository.findById(user.getId())
@@ -141,7 +158,12 @@ public class AuthServiceImpl implements AuthService {
                     .orElse(null);
         }
 
-        var company = companyRepository.findByOwnerUserId(user.getId());
+        UUID companyId = null;
+        if ("EMPLOYER".equals(user.getRole())) {
+            companyId = companyRepository.findByOwnerUserId(user.getId())
+                    .map(Company::getId)
+                    .orElse(null);
+        }
 
         String token = jwtService.generateToken(user.getId(), user.getEmail(), user.getRole());
         return AuthResponse.builder()
@@ -150,7 +172,7 @@ public class AuthServiceImpl implements AuthService {
                 .email(user.getEmail())
                 .role(user.getRole())
                 .candidateCode(candidateCode)
-                .companyId(company.map(Company::getId).orElse(null))
+                .companyId(companyId)
                 .build();
     }
 }

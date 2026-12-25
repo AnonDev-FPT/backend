@@ -4,6 +4,7 @@ import com.anondev.platform.modules.auth.service.JwtService;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -18,14 +19,25 @@ import java.util.function.Function;
 @Service
 public class JwtServiceImpl implements JwtService {
 
-    @Value("${jwt.secret:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}")
+    @Value("${jwt.secret:}")
     private String secretKey;
 
     @Value("${jwt.expiration:86400000}")
     private long jwtExpiration;
 
+    @PostConstruct
+    void validateConfig() {
+        getSigningKey();
+    }
+
     private SecretKey getSigningKey() {
+        if (this.secretKey == null || this.secretKey.isBlank()) {
+            throw new IllegalStateException("JWT_SECRET must be configured and at least 32 bytes long");
+        }
         byte[] keyBytes = this.secretKey.getBytes(StandardCharsets.UTF_8);
+        if (keyBytes.length < 32) {
+            throw new IllegalStateException("JWT_SECRET must be configured and at least 32 bytes long");
+        }
         return Keys.hmacShaKeyFor(keyBytes);
     }
 

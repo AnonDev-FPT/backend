@@ -33,12 +33,16 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -55,7 +59,7 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     private final WalletTransactionRepository walletTransactionRepository;
     private final AiSanitizerService aiSanitizerService;
     private final UserRepository userRepository;
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
 
     private User resolveUser(String userEmail) {
         return userRepository.findByEmail(userEmail)
@@ -145,15 +149,30 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
             return List.of();
         }
 
+        Set<UUID> candidateIds = passedAttempts.stream()
+                .map(TestAttempt::getCandidateId)
+                .collect(Collectors.toSet());
+
+        Map<UUID, CandidateBlindProfile> blindMap = blindProfileRepository.findAllById(candidateIds).stream()
+                .collect(Collectors.toMap(CandidateBlindProfile::getCandidateId, Function.identity()));
+
+        Map<UUID, InterviewInvitation> invMap = invitationRepository
+                .findByJobPostingIdAndCandidateIdIn(jobId, candidateIds).stream()
+                .collect(Collectors.toMap(
+                        InterviewInvitation::getCandidateId,
+                        Function.identity(),
+                        (first, second) -> second
+                ));
+
         List<BlindCandidateCardDto> cards = new ArrayList<>();
         for (TestAttempt attempt : passedAttempts) {
-            CandidateBlindProfile blind = blindProfileRepository.findById(attempt.getCandidateId()).orElse(null);
+            CandidateBlindProfile blind = blindMap.get(attempt.getCandidateId());
             if (blind == null) continue;
 
-            Optional<InterviewInvitation> optInv = invitationRepository.findByJobPostingIdAndCandidateId(jobId, attempt.getCandidateId());
-            String invStatus = optInv.map(InterviewInvitation::getInvitationStatus).orElse("NONE");
-            boolean isUnlocked = optInv.map(inv -> "ACCEPTED_UNLOCKED".equalsIgnoreCase(inv.getInvitationStatus())).orElse(false);
-            UUID invitationId = optInv.map(InterviewInvitation::getId).orElse(null);
+            InterviewInvitation inv = invMap.get(attempt.getCandidateId());
+            String invStatus = inv != null ? inv.getInvitationStatus() : "NONE";
+            boolean isUnlocked = inv != null && "ACCEPTED_UNLOCKED".equalsIgnoreCase(inv.getInvitationStatus());
+            UUID invitationId = inv != null ? inv.getId() : null;
 
             cards.add(BlindCandidateCardDto.builder()
                     .candidateId(attempt.getCandidateId())
@@ -270,7 +289,7 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     @Override
     @Transactional
     public InterviewInvitation respondInvitation(UUID candidateId, UUID invitationId, RespondInvitationRequest request) {
-        InterviewInvitation invitation = invitationRepository.findById(invitationId)
+        InterviewInvitation invitation = invitationRepository.findByIdForUpdate(invitationId)
                 .orElseThrow(() -> new BusinessException("Invitation not found"));
 
         if (!invitation.getCandidateId().equals(candidateId)) {
@@ -316,19 +335,30 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     @Override
     @Transactional
     public void expireInvitation(InterviewInvitation invitation) {
-        invitation.setInvitationStatus("EXPIRED");
-        releaseHold(invitation);
-        invitationRepository.save(invitation);
+        InterviewInvitation locked = invitationRepository.findByIdForUpdate(invitation.getId())
+                .orElse(null);
+        if (locked == null || !"PENDING".equalsIgnoreCase(locked.getInvitationStatus())) {
+            return;
+        }
+        locked.setInvitationStatus("EXPIRED");
+        releaseHold(locked);
+        invitationRepository.save(locked);
         log.info("Invitation {} for candidate {} expired. Hold released for company {}.",
-                invitation.getId(), invitation.getCandidateId(), invitation.getCompanyId());
+                locked.getId(), locked.getCandidateId(), locked.getCompanyId());
+    }
+
+    private LocalDate resolveInvitationCycleDate(InterviewInvitation invitation) {
+        return invitation.getSentAt() != null
+                ? invitation.getSentAt().atZone(ZoneId.systemDefault()).toLocalDate()
+                : LocalDate.now();
     }
 
     @Override
     public void releaseHold(InterviewInvitation invitation) {
         if ("MONTHLY_QUOTA".equalsIgnoreCase(invitation.getBillingMethod())) {
-            LocalDate now = LocalDate.now();
+            LocalDate cycleDate = resolveInvitationCycleDate(invitation);
             quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                    invitation.getCompanyId(), now.getYear(), now.getMonthValue())
+                    invitation.getCompanyId(), cycleDate.getYear(), cycleDate.getMonthValue())
                     .ifPresent(ledger -> {
                         ledger.setHeldQuota(Math.max(0, ledger.getHeldQuota() - 1));
                         quotaLedgerRepository.save(ledger);
@@ -345,9 +375,9 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
 
     private void finalizeCapture(InterviewInvitation invitation) {
         if ("MONTHLY_QUOTA".equalsIgnoreCase(invitation.getBillingMethod())) {
-            LocalDate now = LocalDate.now();
+            LocalDate cycleDate = resolveInvitationCycleDate(invitation);
             quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                    invitation.getCompanyId(), now.getYear(), now.getMonthValue())
+                    invitation.getCompanyId(), cycleDate.getYear(), cycleDate.getMonthValue())
                     .ifPresent(ledger -> {
                         ledger.setHeldQuota(Math.max(0, ledger.getHeldQuota() - 1));
                         ledger.setUsedQuota(ledger.getUsedQuota() + 1);
@@ -429,10 +459,26 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     @Transactional(readOnly = true)
     public List<CandidateInvitationItemDto> getCandidateInvitations(UUID candidateId) {
         List<InterviewInvitation> invitations = invitationRepository.findByCandidateId(candidateId);
+        if (invitations.isEmpty()) {
+            return List.of();
+        }
+
+        Set<UUID> jobIds = invitations.stream()
+                .map(InterviewInvitation::getJobPostingId)
+                .collect(Collectors.toSet());
+        Set<UUID> companyIds = invitations.stream()
+                .map(InterviewInvitation::getCompanyId)
+                .collect(Collectors.toSet());
+
+        Map<UUID, JobPosting> jobMap = jobPostingRepository.findAllById(jobIds).stream()
+                .collect(Collectors.toMap(JobPosting::getId, Function.identity()));
+        Map<UUID, Company> companyMap = companyRepository.findAllById(companyIds).stream()
+                .collect(Collectors.toMap(Company::getId, Function.identity()));
+
         List<CandidateInvitationItemDto> items = new ArrayList<>();
         for (InterviewInvitation inv : invitations) {
-            JobPosting job = jobPostingRepository.findById(inv.getJobPostingId()).orElse(null);
-            Company comp = companyRepository.findById(inv.getCompanyId()).orElse(null);
+            JobPosting job = jobMap.get(inv.getJobPostingId());
+            Company comp = companyMap.get(inv.getCompanyId());
             items.add(CandidateInvitationItemDto.builder()
                     .id(inv.getId())
                     .jobPostingId(inv.getJobPostingId())
@@ -451,7 +497,7 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     @Override
     @Transactional
     public void updateHiringStatus(UUID companyId, UUID invitationId, String status) {
-        InterviewInvitation invitation = invitationRepository.findById(invitationId)
+        InterviewInvitation invitation = invitationRepository.findByIdForUpdate(invitationId)
                 .orElseThrow(() -> new BusinessException("Invitation not found"));
 
         if (!invitation.getCompanyId().equals(companyId)) {
@@ -468,25 +514,42 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
             throw new BusinessException("Invalid hiring status: " + status + ". Allowed values: " + validStatuses + " (BR-09)");
         }
 
+        boolean firstUpdate = "AWAITING_UPDATE".equalsIgnoreCase(invitation.getPostUnlockHiringStatus())
+                && !"AWAITING_UPDATE".equalsIgnoreCase(normalizedStatus);
+
         invitation.setPostUnlockHiringStatus(normalizedStatus);
         invitation.setStatusUpdatedAt(Instant.now());
         invitationRepository.save(invitation);
 
-        // Update company reward counter (BR-09: Every 5 updates gives +1 free quota)
-        Company company = companyRepository.findById(companyId).orElse(null);
+        // Update company reward counter (BR-09: Only first transition from AWAITING_UPDATE counts; +1 free quota per 5 updates)
+        // Also unblock company automatically once all overdue invitations are resolved.
+        Company company = companyRepository.findByIdForUpdate(companyId).orElse(null);
         if (company != null) {
-            int count = (company.getStatusUpdateCounter() != null ? company.getStatusUpdateCounter() : 0) + 1;
-            company.setStatusUpdateCounter(count);
-            if (count % 5 == 0) {
-                LocalDate now = LocalDate.now();
-                quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonth(
-                        companyId, now.getYear(), now.getMonthValue())
-                        .ifPresent(ledger -> {
-                            ledger.setRewardedQuota(ledger.getRewardedQuota() + 1);
-                            quotaLedgerRepository.save(ledger);
-                        });
+            boolean modified = false;
+            if (firstUpdate) {
+                int count = (company.getStatusUpdateCounter() != null ? company.getStatusUpdateCounter() : 0) + 1;
+                company.setStatusUpdateCounter(count);
+                modified = true;
+                if (count % 5 == 0) {
+                    LocalDate now = LocalDate.now();
+                    quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
+                            companyId, now.getYear(), now.getMonthValue())
+                            .ifPresent(ledger -> {
+                                ledger.setRewardedQuota(ledger.getRewardedQuota() + 1);
+                                quotaLedgerRepository.save(ledger);
+                            });
+                }
             }
-            companyRepository.save(company);
+
+            if (Boolean.TRUE.equals(company.getIsBlockedByOverdueStatus())
+                    && !invitationRepository.existsOverdueStatusInvitationsByCompanyId(companyId, Instant.now())) {
+                company.setIsBlockedByOverdueStatus(false);
+                modified = true;
+            }
+
+            if (modified) {
+                companyRepository.save(company);
+            }
         }
     }
 }

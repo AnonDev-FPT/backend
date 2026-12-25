@@ -10,4 +10,5 @@ import java.util.UUID;
 @Repository
 public interface BlindProfileRepository extends JpaRepository<CandidateBlindProfile, UUID> {
     Optional<CandidateBlindProfile> findByCandidateCode(String candidateCode);
+    boolean existsByCandidateCode(String candidateCode);
 }
