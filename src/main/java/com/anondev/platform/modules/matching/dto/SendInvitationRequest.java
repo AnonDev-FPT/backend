@@ -30,8 +30,4 @@ public class SendInvitationRequest {
     @Max(value = 72, message = "Expiry hours cannot exceed 72 hours")
     @Builder.Default
     private Integer expiryHours = 48;
-
-    @NotBlank(message = "Billing method is required (MONTHLY_QUOTA or WALLET_CREDIT)")
-    @Pattern(regexp = "^(MONTHLY_QUOTA|WALLET_CREDIT)$", message = "Billing method must be MONTHLY_QUOTA or WALLET_CREDIT")
-    private String billingMethod;
 }

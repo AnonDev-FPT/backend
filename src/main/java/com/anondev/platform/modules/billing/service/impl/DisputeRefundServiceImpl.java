@@ -4,12 +4,9 @@ import com.anondev.platform.common.BusinessException;
 import com.anondev.platform.modules.auth.entity.User;
 import com.anondev.platform.modules.auth.repository.UserRepository;
 import com.anondev.platform.modules.billing.dto.RefundDisputeRequest;
-import com.anondev.platform.modules.billing.entity.MonthlyQuotaLedger;
 import com.anondev.platform.modules.billing.entity.RefundDispute;
-import com.anondev.platform.modules.billing.entity.WalletTransaction;
-import com.anondev.platform.modules.billing.repository.MonthlyQuotaLedgerRepository;
 import com.anondev.platform.modules.billing.repository.RefundDisputeRepository;
-import com.anondev.platform.modules.billing.repository.WalletTransactionRepository;
+import com.anondev.platform.modules.billing.service.BillingService;
 import com.anondev.platform.modules.billing.service.DisputeRefundService;
 import com.anondev.platform.modules.company.entity.Company;
 import com.anondev.platform.modules.company.repository.CompanyRepository;
@@ -21,9 +18,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
@@ -36,8 +31,7 @@ public class DisputeRefundServiceImpl implements DisputeRefundService {
     private final RefundDisputeRepository refundDisputeRepository;
     private final InterviewInvitationRepository invitationRepository;
     private final CompanyRepository companyRepository;
-    private final MonthlyQuotaLedgerRepository quotaLedgerRepository;
-    private final WalletTransactionRepository walletTransactionRepository;
+    private final BillingService billingService;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
 
@@ -142,45 +136,14 @@ public class DisputeRefundServiceImpl implements DisputeRefundService {
             invitation.setPostUnlockHiringStatus("DISPUTE_REFUNDED");
             invitationRepository.save(invitation);
 
-            if ("MONTHLY_QUOTA".equalsIgnoreCase(invitation.getBillingMethod())) {
-                dispute.setRefundDestination("MONTHLY_QUOTA");
-                LocalDate now = LocalDate.now();
-                MonthlyQuotaLedger ledger = quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                        dispute.getCompanyId(), now.getYear(), now.getMonthValue()
-                ).orElseGet(() -> MonthlyQuotaLedger.builder()
-                        .companyId(dispute.getCompanyId())
-                        .cycleYear(now.getYear())
-                        .cycleMonth(now.getMonthValue())
-                        .expiresAt(Instant.now().plus(30, ChronoUnit.DAYS))
-                        .build());
-
-                ledger.setRefundedQuota(ledger.getRefundedQuota() + 1);
-                quotaLedgerRepository.save(ledger);
-                log.info("Dispute {} approved: +1 refunded quota credited to company {}.", dispute.getId(), dispute.getCompanyId());
-            } else {
-                dispute.setRefundDestination("WALLET_CREDIT");
-                Company company = companyRepository.findByIdForUpdate(dispute.getCompanyId())
-                        .orElseThrow(() -> new BusinessException("Company not found."));
-
-                BigDecimal refundAmount = invitation.getUnlockFeeCharged() != null
-                        ? invitation.getUnlockFeeCharged()
-                        : BigDecimal.valueOf(100000);
-
-                BigDecimal newBalance = (company.getCreditBalance() != null ? company.getCreditBalance() : BigDecimal.ZERO).add(refundAmount);
-                company.setCreditBalance(newBalance);
-                companyRepository.save(company);
-
-                walletTransactionRepository.save(WalletTransaction.builder()
-                        .companyId(company.getId())
-                        .transactionType("DISPUTE_REFUND_CREDIT")
-                        .amount(refundAmount)
-                        .paymentGateway("INTERNAL_WALLET")
-                        .referenceId(dispute.getId())
-                        .description("Refund approved by Admin for Dispute #" + dispute.getId() + " (" + dispute.getRefundReason() + ")")
-                        .build());
-
-                log.info("Dispute {} approved: {} VND refunded to company {} wallet.", dispute.getId(), refundAmount, company.getId());
-            }
+            String refundDestination = billingService.refundDispute(
+                    dispute.getCompanyId(),
+                    dispute.getId(),
+                    dispute.getRefundReason(),
+                    invitation.getBillingMethod(),
+                    invitation.getUnlockFeeCharged()
+            );
+            dispute.setRefundDestination(refundDestination);
         } else {
             dispute.setDisputeStatus("REJECTED");
             log.info("Dispute {} rejected by admin {}.", dispute.getId(), adminId);

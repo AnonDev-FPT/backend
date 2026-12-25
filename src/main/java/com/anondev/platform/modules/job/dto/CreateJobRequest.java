@@ -40,10 +40,6 @@ public class CreateJobRequest {
     @DecimalMax(value = "100.0", inclusive = true, message = "Minimum pass score cannot exceed 100.0")
     private BigDecimal minPassScore;
 
-    @NotBlank(message = "Funding source is required (FREE_TRIAL, SINGLE_PURCHASE, SUBSCRIPTION_SLOT)")
-    @Pattern(regexp = "^(FREE_TRIAL|SINGLE_PURCHASE|SUBSCRIPTION_SLOT)$", message = "Funding source must be FREE_TRIAL, SINGLE_PURCHASE, or SUBSCRIPTION_SLOT")
-    private String fundingSource;
-
     // Technical Test configuration to accompany the job (BR-11)
     @Size(max = 200, message = "Test title cannot exceed 200 characters")
     private String testTitle;

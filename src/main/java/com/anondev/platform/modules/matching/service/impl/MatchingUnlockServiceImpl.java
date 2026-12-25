@@ -6,10 +6,8 @@ import com.anondev.platform.modules.assessment.entity.TestAttempt;
 import com.anondev.platform.modules.assessment.repository.TestAttemptRepository;
 import com.anondev.platform.modules.auth.entity.User;
 import com.anondev.platform.modules.auth.repository.UserRepository;
-import com.anondev.platform.modules.billing.entity.MonthlyQuotaLedger;
-import com.anondev.platform.modules.billing.entity.WalletTransaction;
-import com.anondev.platform.modules.billing.repository.MonthlyQuotaLedgerRepository;
-import com.anondev.platform.modules.billing.repository.WalletTransactionRepository;
+import com.anondev.platform.modules.billing.dto.InvitationHoldResult;
+import com.anondev.platform.modules.billing.service.BillingService;
 import com.anondev.platform.modules.candidate.dto.IdentityVaultDto;
 import com.anondev.platform.modules.candidate.entity.CandidateBlindProfile;
 import com.anondev.platform.modules.candidate.entity.CandidateIdentityVault;
@@ -30,10 +28,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,8 +50,7 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
     private final BlindProfileRepository blindProfileRepository;
     private final IdentityVaultRepository identityVaultRepository;
     private final JobPostingRepository jobPostingRepository;
-    private final MonthlyQuotaLedgerRepository quotaLedgerRepository;
-    private final WalletTransactionRepository walletTransactionRepository;
+    private final BillingService billingService;
     private final AiSanitizerService aiSanitizerService;
     private final UserRepository userRepository;
     private final ObjectMapper objectMapper;
@@ -233,32 +227,8 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
             }
         }
 
-        // Hold quota or wallet credit (BR-06, BR-25)
-        String billingMethod = request.getBillingMethod() != null ? request.getBillingMethod().toUpperCase() : "WALLET_CREDIT";
-        BigDecimal unlockFee = BigDecimal.valueOf(100000); // 100,000 VND
-
-        if ("MONTHLY_QUOTA".equalsIgnoreCase(billingMethod)) {
-            LocalDate now = LocalDate.now();
-            MonthlyQuotaLedger ledger = quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                    companyId, now.getYear(), now.getMonthValue()).orElse(null);
-
-            if (ledger == null || (ledger.getAllocatedQuota() + ledger.getRewardedQuota() + ledger.getRefundedQuota() - ledger.getUsedQuota() - ledger.getHeldQuota()) <= 0) {
-                throw new BusinessException("Insufficient monthly quota available. Please use credit wallet or subscribe to a higher plan (BR-06).");
-            }
-            ledger.setHeldQuota(ledger.getHeldQuota() + 1);
-            quotaLedgerRepository.save(ledger);
-        } else {
-            // WALLET_CREDIT
-            BigDecimal credit = company.getCreditBalance() != null ? company.getCreditBalance() : BigDecimal.ZERO;
-            BigDecimal held = company.getHeldCreditBalance() != null ? company.getHeldCreditBalance() : BigDecimal.ZERO;
-            BigDecimal availableCredit = credit.subtract(held);
-
-            if (availableCredit.compareTo(unlockFee) < 0) {
-                throw new BusinessException("Insufficient wallet balance. 100.000 VND hold required (BR-06, BR-25). Current available: " + availableCredit + " VND");
-            }
-            company.setHeldCreditBalance(held.add(unlockFee));
-            companyRepository.save(company);
-        }
+        // Auto-hold monthly quota first, fallback to wallet credit via BillingService (BR-06, BR-22, BR-25)
+        InvitationHoldResult hold = billingService.holdForInvitation(companyId);
 
         // Sanitize invitation message (BR-03)
         String sanitizedMsg = aiSanitizerService.sanitizeText(request.getInvitationMessage());
@@ -277,8 +247,8 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
                 .expiryHours(hours)
                 .expiresAt(expiresAt)
                 .invitationStatus("PENDING")
-                .billingMethod(billingMethod)
-                .unlockFeeCharged(unlockFee)
+                .billingMethod(hold.billingMethod())
+                .unlockFeeCharged(hold.unlockFeeCharged())
                 .isBilled(false)
                 .postUnlockHiringStatus("AWAITING_UPDATE")
                 .build();
@@ -347,62 +317,24 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
                 locked.getId(), locked.getCandidateId(), locked.getCompanyId());
     }
 
-    private LocalDate resolveInvitationCycleDate(InterviewInvitation invitation) {
-        return invitation.getSentAt() != null
-                ? invitation.getSentAt().atZone(ZoneId.systemDefault()).toLocalDate()
-                : LocalDate.now();
-    }
-
     @Override
     public void releaseHold(InterviewInvitation invitation) {
-        if ("MONTHLY_QUOTA".equalsIgnoreCase(invitation.getBillingMethod())) {
-            LocalDate cycleDate = resolveInvitationCycleDate(invitation);
-            quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                    invitation.getCompanyId(), cycleDate.getYear(), cycleDate.getMonthValue())
-                    .ifPresent(ledger -> {
-                        ledger.setHeldQuota(Math.max(0, ledger.getHeldQuota() - 1));
-                        quotaLedgerRepository.save(ledger);
-                    });
-        } else {
-            companyRepository.findByIdForUpdate(invitation.getCompanyId()).ifPresent(company -> {
-                BigDecimal unlockFee = invitation.getUnlockFeeCharged() != null ? invitation.getUnlockFeeCharged() : BigDecimal.valueOf(100000);
-                BigDecimal held = company.getHeldCreditBalance() != null ? company.getHeldCreditBalance() : BigDecimal.ZERO;
-                company.setHeldCreditBalance(held.subtract(unlockFee).max(BigDecimal.ZERO));
-                companyRepository.save(company);
-            });
-        }
+        billingService.releaseInvitationHold(
+                invitation.getCompanyId(),
+                invitation.getBillingMethod(),
+                invitation.getUnlockFeeCharged(),
+                invitation.getSentAt()
+        );
     }
 
     private void finalizeCapture(InterviewInvitation invitation) {
-        if ("MONTHLY_QUOTA".equalsIgnoreCase(invitation.getBillingMethod())) {
-            LocalDate cycleDate = resolveInvitationCycleDate(invitation);
-            quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                    invitation.getCompanyId(), cycleDate.getYear(), cycleDate.getMonthValue())
-                    .ifPresent(ledger -> {
-                        ledger.setHeldQuota(Math.max(0, ledger.getHeldQuota() - 1));
-                        ledger.setUsedQuota(ledger.getUsedQuota() + 1);
-                        quotaLedgerRepository.save(ledger);
-                    });
-        } else {
-            companyRepository.findByIdForUpdate(invitation.getCompanyId()).ifPresent(company -> {
-                BigDecimal unlockFee = invitation.getUnlockFeeCharged() != null ? invitation.getUnlockFeeCharged() : BigDecimal.valueOf(100000);
-                BigDecimal held = company.getHeldCreditBalance() != null ? company.getHeldCreditBalance() : BigDecimal.ZERO;
-                BigDecimal credit = company.getCreditBalance() != null ? company.getCreditBalance() : BigDecimal.ZERO;
-
-                company.setHeldCreditBalance(held.subtract(unlockFee).max(BigDecimal.ZERO));
-                company.setCreditBalance(credit.subtract(unlockFee).max(BigDecimal.ZERO));
-                companyRepository.save(company);
-
-                walletTransactionRepository.save(WalletTransaction.builder()
-                        .companyId(company.getId())
-                        .transactionType("INVITATION_UNLOCK_FEE")
-                        .amount(unlockFee)
-                        .paymentGateway("INTERNAL_WALLET")
-                        .referenceId(invitation.getId())
-                        .description("2-Way Mutual Handshake Unlock Fee for Candidate Invitation " + invitation.getId())
-                        .build());
-            });
-        }
+        billingService.captureInvitationHold(
+                invitation.getCompanyId(),
+                invitation.getId(),
+                invitation.getBillingMethod(),
+                invitation.getUnlockFeeCharged(),
+                invitation.getSentAt()
+        );
     }
 
     @Override
@@ -531,13 +463,7 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
                 company.setStatusUpdateCounter(count);
                 modified = true;
                 if (count % 5 == 0) {
-                    LocalDate now = LocalDate.now();
-                    quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                            companyId, now.getYear(), now.getMonthValue())
-                            .ifPresent(ledger -> {
-                                ledger.setRewardedQuota(ledger.getRewardedQuota() + 1);
-                                quotaLedgerRepository.save(ledger);
-                            });
+                    billingService.awardStatusUpdateQuota(companyId);
                 }
             }
 

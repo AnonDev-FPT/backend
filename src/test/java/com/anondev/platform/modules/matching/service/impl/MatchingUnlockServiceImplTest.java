@@ -4,9 +4,8 @@ import com.anondev.platform.integration.ai.AiSanitizerService;
 import com.anondev.platform.modules.assessment.entity.TestAttempt;
 import com.anondev.platform.modules.assessment.repository.TestAttemptRepository;
 import com.anondev.platform.modules.auth.repository.UserRepository;
-import com.anondev.platform.modules.billing.entity.MonthlyQuotaLedger;
-import com.anondev.platform.modules.billing.repository.MonthlyQuotaLedgerRepository;
-import com.anondev.platform.modules.billing.repository.WalletTransactionRepository;
+import com.anondev.platform.modules.billing.dto.InvitationHoldResult;
+import com.anondev.platform.modules.billing.service.BillingService;
 import com.anondev.platform.modules.candidate.entity.CandidateBlindProfile;
 import com.anondev.platform.modules.candidate.repository.BlindProfileRepository;
 import com.anondev.platform.modules.candidate.repository.IdentityVaultRepository;
@@ -16,6 +15,7 @@ import com.anondev.platform.modules.job.entity.JobPosting;
 import com.anondev.platform.modules.job.repository.JobPostingRepository;
 import com.anondev.platform.modules.matching.dto.BlindCandidateCardDto;
 import com.anondev.platform.modules.matching.dto.RespondInvitationRequest;
+import com.anondev.platform.modules.matching.dto.SendInvitationRequest;
 import com.anondev.platform.modules.matching.entity.InterviewInvitation;
 import com.anondev.platform.modules.matching.repository.InterviewInvitationRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,8 +28,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Optional;
@@ -50,8 +48,7 @@ class MatchingUnlockServiceImplTest {
     @Mock private BlindProfileRepository blindProfileRepository;
     @Mock private IdentityVaultRepository identityVaultRepository;
     @Mock private JobPostingRepository jobPostingRepository;
-    @Mock private MonthlyQuotaLedgerRepository quotaLedgerRepository;
-    @Mock private WalletTransactionRepository walletTransactionRepository;
+    @Mock private BillingService billingService;
     @Mock private AiSanitizerService aiSanitizerService;
     @Mock private UserRepository userRepository;
     @Spy private ObjectMapper objectMapper = new ObjectMapper();
@@ -100,56 +97,71 @@ class MatchingUnlockServiceImplTest {
     }
 
     @Test
-    void respondAndReleaseHold_useSentAtCycleMonthRatherThanCurrentMonth() {
+    void sendInvitation_delegatesHoldSelectionToBillingService() {
+        UUID companyId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID candidateId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+
+        Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
+
+        when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(job));
+        when(testAttemptRepository.findById(attemptId)).thenReturn(Optional.of(attempt));
+        when(invitationRepository.findByJobPostingIdAndCandidateId(jobId, candidateId)).thenReturn(Optional.empty());
+        when(billingService.holdForInvitation(companyId)).thenReturn(new InvitationHoldResult("WALLET_CREDIT", BigDecimal.valueOf(75000)));
+        when(aiSanitizerService.sanitizeText("Welcome")).thenReturn("Welcome");
+        when(invitationRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        SendInvitationRequest request = SendInvitationRequest.builder()
+                .jobPostingId(jobId)
+                .candidateId(candidateId)
+                .testAttemptId(attemptId)
+                .invitationMessage("Welcome")
+                .expiryHours(48)
+                .build();
+
+        InterviewInvitation saved = service.sendInvitation(companyId, request);
+
+        assertEquals("WALLET_CREDIT", saved.getBillingMethod());
+        assertEquals(BigDecimal.valueOf(75000), saved.getUnlockFeeCharged());
+        assertEquals("PENDING", saved.getInvitationStatus());
+        verify(billingService).holdForInvitation(companyId);
+    }
+
+    @Test
+    void respondAndReleaseHold_delegateBillingWithSentAt() {
         UUID companyId = UUID.randomUUID();
         UUID candidateId = UUID.randomUUID();
         UUID invitationId = UUID.randomUUID();
-
-        // Sent 45 days ago (guarantees a different month from LocalDate.now())
         Instant sentAt = Instant.now().minus(45, ChronoUnit.DAYS);
-        LocalDate expectedCycle = sentAt.atZone(ZoneId.systemDefault()).toLocalDate();
 
         InterviewInvitation invitation = InterviewInvitation.builder()
                 .id(invitationId)
                 .companyId(companyId)
                 .candidateId(candidateId)
                 .billingMethod("MONTHLY_QUOTA")
+                .unlockFeeCharged(BigDecimal.ZERO)
                 .invitationStatus("PENDING")
                 .sentAt(sentAt)
                 .expiresAt(Instant.now().plus(1, ChronoUnit.DAYS))
                 .build();
 
-        MonthlyQuotaLedger ledger = MonthlyQuotaLedger.builder()
-                .id(UUID.randomUUID())
-                .companyId(companyId)
-                .cycleYear(expectedCycle.getYear())
-                .cycleMonth(expectedCycle.getMonthValue())
-                .allocatedQuota(5)
-                .heldQuota(1)
-                .usedQuota(0)
-                .expiresAt(Instant.now().plus(10, ChronoUnit.DAYS))
-                .build();
-
         when(invitationRepository.findByIdForUpdate(invitationId)).thenReturn(Optional.of(invitation));
-        when(quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                companyId, expectedCycle.getYear(), expectedCycle.getMonthValue()))
-                .thenReturn(Optional.of(ledger));
         when(invitationRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
         InterviewInvitation result = service.respondInvitation(
                 candidateId, invitationId, RespondInvitationRequest.builder().action("ACCEPT").build());
 
         assertEquals("ACCEPTED_UNLOCKED", result.getInvitationStatus());
-        assertEquals(0, ledger.getHeldQuota());
-        assertEquals(1, ledger.getUsedQuota());
+        verify(billingService).captureInvitationHold(
+                companyId, invitationId, "MONTHLY_QUOTA", BigDecimal.ZERO, sentAt);
 
-        // Also verify releaseHold uses sentAt's cycle
-        ledger.setHeldQuota(1);
         service.releaseHold(invitation);
-        assertEquals(0, ledger.getHeldQuota());
-
-        verify(quotaLedgerRepository, times(2)).findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                companyId, expectedCycle.getYear(), expectedCycle.getMonthValue());
+        verify(billingService).releaseInvitationHold(
+                companyId, "MONTHLY_QUOTA", BigDecimal.ZERO, sentAt);
     }
 
     @Test
@@ -163,11 +175,11 @@ class MatchingUnlockServiceImplTest {
         service.expireInvitation(input);
 
         verify(invitationRepository, never()).save(any());
-        verifyNoInteractions(companyRepository, quotaLedgerRepository);
+        verifyNoInteractions(companyRepository, billingService);
     }
 
     @Test
-    void updateHiringStatus_countsFirstTransitionOnlyGrantsRewardAndUnblocksCompany() {
+    void updateHiringStatus_countsFirstTransitionOnlyDelegatesRewardAndUnblocksCompany() {
         UUID companyId = UUID.randomUUID();
         UUID invitationId = UUID.randomUUID();
 
@@ -180,24 +192,12 @@ class MatchingUnlockServiceImplTest {
 
         Company company = Company.builder()
                 .id(companyId)
-                .statusUpdateCounter(4) // 5th update will trigger +1 rewardedQuota
+                .statusUpdateCounter(4) // 5th update will trigger +1 rewardedQuota via BillingService
                 .isBlockedByOverdueStatus(true)
-                .build();
-
-        LocalDate now = LocalDate.now();
-        MonthlyQuotaLedger ledger = MonthlyQuotaLedger.builder()
-                .id(UUID.randomUUID())
-                .companyId(companyId)
-                .cycleYear(now.getYear())
-                .cycleMonth(now.getMonthValue())
-                .rewardedQuota(0)
-                .expiresAt(Instant.now().plus(10, ChronoUnit.DAYS))
                 .build();
 
         when(invitationRepository.findByIdForUpdate(invitationId)).thenReturn(Optional.of(invitation));
         when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
-        when(quotaLedgerRepository.findByCompanyIdAndCycleYearAndCycleMonthForUpdate(
-                companyId, now.getYear(), now.getMonthValue())).thenReturn(Optional.of(ledger));
         when(invitationRepository.existsOverdueStatusInvitationsByCompanyId(eq(companyId), any(Instant.class)))
                 .thenReturn(false);
 
@@ -205,13 +205,13 @@ class MatchingUnlockServiceImplTest {
         service.updateHiringStatus(companyId, invitationId, "INTERVIEW_SCHEDULED");
 
         assertEquals(5, company.getStatusUpdateCounter());
-        assertEquals(1, ledger.getRewardedQuota());
         assertFalse(company.getIsBlockedByOverdueStatus());
+        verify(billingService, times(1)).awardStatusUpdateQuota(companyId);
 
         // Second transition on same invitation: INTERVIEW_SCHEDULED -> HIRED (must NOT increment counter again)
         service.updateHiringStatus(companyId, invitationId, "HIRED");
 
         assertEquals(5, company.getStatusUpdateCounter());
-        assertEquals(1, ledger.getRewardedQuota());
+        verify(billingService, times(1)).awardStatusUpdateQuota(companyId);
     }
 }
