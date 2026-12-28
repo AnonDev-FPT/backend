@@ -1,5 +1,6 @@
 package com.anondev.platform.modules.matching.service.impl;
 
+import com.anondev.platform.common.BusinessException;
 import com.anondev.platform.integration.ai.AiSanitizerService;
 import com.anondev.platform.modules.assessment.entity.TestAttempt;
 import com.anondev.platform.modules.assessment.repository.TestAttemptRepository;
@@ -129,6 +130,70 @@ class MatchingUnlockServiceImplTest {
         assertEquals(BigDecimal.valueOf(75000), saved.getUnlockFeeCharged());
         assertEquals("PENDING", saved.getInvitationStatus());
         verify(billingService).holdForInvitation(companyId);
+    }
+
+    @Test
+    void sendInvitation_throwsBusinessExceptionWhenCandidateAlreadyRejected() {
+        UUID companyId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID candidateId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+
+        Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
+        InterviewInvitation existing = InterviewInvitation.builder().id(UUID.randomUUID()).jobPostingId(jobId)
+                .candidateId(candidateId).invitationStatus("REJECTED").build();
+
+        when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(job));
+        when(testAttemptRepository.findById(attemptId)).thenReturn(Optional.of(attempt));
+        when(invitationRepository.findByJobPostingIdAndCandidateId(jobId, candidateId)).thenReturn(Optional.of(existing));
+
+        SendInvitationRequest request = SendInvitationRequest.builder()
+                .jobPostingId(jobId)
+                .candidateId(candidateId)
+                .testAttemptId(attemptId)
+                .invitationMessage("Welcome again")
+                .expiryHours(48)
+                .build();
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.sendInvitation(companyId, request));
+        assertTrue(ex.getMessage().contains("từ chối"));
+        verifyNoInteractions(billingService);
+        verify(invitationRepository, never()).save(any());
+    }
+
+    @Test
+    void sendInvitation_throwsBusinessExceptionWhenPreviousInvitationExpired() {
+        UUID companyId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID candidateId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+
+        Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
+        InterviewInvitation existing = InterviewInvitation.builder().id(UUID.randomUUID()).jobPostingId(jobId)
+                .candidateId(candidateId).invitationStatus("EXPIRED").build();
+
+        when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(job));
+        when(testAttemptRepository.findById(attemptId)).thenReturn(Optional.of(attempt));
+        when(invitationRepository.findByJobPostingIdAndCandidateId(jobId, candidateId)).thenReturn(Optional.of(existing));
+
+        SendInvitationRequest request = SendInvitationRequest.builder()
+                .jobPostingId(jobId)
+                .candidateId(candidateId)
+                .testAttemptId(attemptId)
+                .invitationMessage("Welcome again")
+                .expiryHours(48)
+                .build();
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> service.sendInvitation(companyId, request));
+        assertTrue(ex.getMessage().contains("EXPIRED"));
+        verifyNoInteractions(billingService);
+        verify(invitationRepository, never()).save(any());
     }
 
     @Test

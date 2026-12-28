@@ -222,9 +222,14 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
                 request.getJobPostingId(), request.getCandidateId());
         if (existing.isPresent()) {
             InterviewInvitation prev = existing.get();
-            if ("PENDING".equalsIgnoreCase(prev.getInvitationStatus()) || "ACCEPTED_UNLOCKED".equalsIgnoreCase(prev.getInvitationStatus())) {
+            String prevStatus = prev.getInvitationStatus() != null ? prev.getInvitationStatus().toUpperCase() : "";
+            if ("PENDING".equals(prevStatus) || "ACCEPTED_UNLOCKED".equals(prevStatus)) {
                 throw new BusinessException("An active invitation already exists for this candidate on this job posting (BR-06).");
             }
+            if ("REJECTED".equals(prevStatus)) {
+                throw new BusinessException("Ứng viên đã từ chối lời mời phỏng vấn cho tin tuyển dụng này và không thể mời lại (BR-06).");
+            }
+            throw new BusinessException("Đã tồn tại lời mời phỏng vấn cho ứng viên này ở tin tuyển dụng hiện tại (trạng thái: " + prevStatus + ").");
         }
 
         // Auto-hold monthly quota first, fallback to wallet credit via BillingService (BR-06, BR-22, BR-25)
