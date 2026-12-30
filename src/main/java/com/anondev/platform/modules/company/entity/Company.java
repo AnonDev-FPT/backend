@@ -41,6 +41,10 @@ public class Company {
     @Builder.Default
     private Boolean hasUsedFreeJob = false;
 
+    @Column(name = "free_job_refund_count", nullable = false)
+    @Builder.Default
+    private Integer freeJobRefundCount = 0;
+
     @Column(name = "credit_balance", precision = 12, scale = 2)
     @Builder.Default
     private BigDecimal creditBalance = BigDecimal.ZERO;

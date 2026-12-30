@@ -69,13 +69,34 @@ public class AssessmentServiceImpl implements AssessmentService {
     @Override
     @Transactional(readOnly = true)
     public TechnicalTest getJobTest(UUID jobId, UUID candidateId) {
-        // BR-15 Attempt Limit Rule
-        if (testAttemptRepository.existsByJobPostingIdAndCandidateId(jobId, candidateId)) {
-            throw new BusinessException("You have already completed or started the technical test for this job (BR-15).");
+        TechnicalTest test = technicalTestRepository.findByJobPostingId(jobId)
+                .orElseThrow(() -> new BusinessException("No technical test found for this job posting."));
+
+        // BR-15 Attempt Limit Rule:
+        // Allow reopening if the candidate already has an in-progress (STARTED) attempt within time limit,
+        // even if the job has since expired.
+        var existingOpt = testAttemptRepository.findFirstByJobPostingIdAndCandidateIdOrderByStartedAtDesc(jobId, candidateId);
+        if (existingOpt.isPresent()) {
+            TestAttempt existing = existingOpt.get();
+            if (existing.getSubmittedAt() != null) {
+                throw new BusinessException("You have already completed the technical test for this job (BR-15).");
+            }
+            int limitMin = test.getTimeLimitMinutes() != null ? test.getTimeLimitMinutes() : 45;
+            if (existing.getStartedAt() != null && Instant.now().isAfter(existing.getStartedAt().plus(limitMin, ChronoUnit.MINUTES))) {
+                throw new BusinessException("Thời gian làm bài test đã hết.");
+            }
+            return test;
         }
 
-        return technicalTestRepository.findByJobPostingId(jobId)
-                .orElseThrow(() -> new BusinessException("No technical test found for this job posting."));
+        // Starting a NEW attempt requires an ACTIVE, non-expired job posting
+        JobPosting job = jobPostingRepository.findById(jobId)
+                .orElseThrow(() -> new BusinessException("Job posting not found."));
+        if (!"ACTIVE".equalsIgnoreCase(job.getStatus())
+                || (job.getExpiresAt() != null && !job.getExpiresAt().isAfter(Instant.now()))) {
+            throw new BusinessException("Tin tuyển dụng đã hết hạn hoặc tạm dừng, không nhận lượt thi mới.");
+        }
+
+        return test;
     }
 
     @Override
@@ -108,9 +129,15 @@ public class AssessmentServiceImpl implements AssessmentService {
             throw new BusinessException("Decree 13/2023/ND-CP consent is mandatory to process assessment (BR-13).");
         }
 
-        // BR-15 Attempt Limit check
-        if (testAttemptRepository.existsByJobPostingIdAndCandidateId(jobId, candidateId)) {
-            throw new BusinessException("Test attempt already exists for this job (BR-15).");
+        // BR-15 Attempt Limit check: allow submitting an existing in-progress STARTED attempt even if job expired
+        var existingOpt = testAttemptRepository.findFirstByJobPostingIdAndCandidateIdOrderByStartedAtDesc(jobId, candidateId);
+        TestAttempt inProgressAttempt = null;
+        if (existingOpt.isPresent()) {
+            TestAttempt existing = existingOpt.get();
+            if (existing.getSubmittedAt() != null) {
+                throw new BusinessException("Test attempt already exists for this job (BR-15).");
+            }
+            inProgressAttempt = existing;
         }
 
         TechnicalTest test = technicalTestRepository.findByJobPostingId(jobId)
@@ -118,6 +145,19 @@ public class AssessmentServiceImpl implements AssessmentService {
 
         JobPosting job = jobPostingRepository.findById(jobId)
                 .orElseThrow(() -> new BusinessException("Job posting not found."));
+
+        if (inProgressAttempt == null) {
+            if (!"ACTIVE".equalsIgnoreCase(job.getStatus())
+                    || (job.getExpiresAt() != null && !job.getExpiresAt().isAfter(Instant.now()))) {
+                throw new BusinessException("Tin tuyển dụng đã hết hạn hoặc tạm dừng, không nhận bài nộp mới.");
+            }
+        } else {
+            int limitMin = test.getTimeLimitMinutes() != null ? test.getTimeLimitMinutes() : 45;
+            if (inProgressAttempt.getStartedAt() != null
+                    && Instant.now().isAfter(inProgressAttempt.getStartedAt().plus(limitMin, ChronoUnit.MINUTES))) {
+                throw new BusinessException("Thời gian làm bài test đã hết.");
+            }
+        }
 
         // Sanitize code using regex / mock AI (BR-03)
         String sanitizedCode = aiSanitizerService.sanitizeText(request.getSubmittedCode());
@@ -131,22 +171,35 @@ public class AssessmentServiceImpl implements AssessmentService {
 
         boolean isPassed = totalScore.compareTo(job.getMinPassScore()) >= 0;
 
-        TestAttempt attempt = TestAttempt.builder()
-                .jobPostingId(jobId)
-                .technicalTestId(test.getId())
-                .candidateId(candidateId)
-                .decree13ConsentAccepted(true)
-                .consentAcceptedAt(Instant.now())
-                .submittedCodeSanitized(sanitizedCode)
-                .testcasePassRate(passRate)
-                .cleanCodeScore(cleanCode)
-                .totalScore(totalScore)
-                .isPassedThreshold(isPassed)
-                .aiCodeFlagged(false)
-                .isRetakeAttempt(false)
-                .submittedAt(Instant.now())
-                .build();
-        attempt = testAttemptRepository.save(attempt);
+        TestAttempt attempt;
+        if (inProgressAttempt != null) {
+            inProgressAttempt.setDecree13ConsentAccepted(true);
+            inProgressAttempt.setConsentAcceptedAt(Instant.now());
+            inProgressAttempt.setSubmittedCodeSanitized(sanitizedCode);
+            inProgressAttempt.setTestcasePassRate(passRate);
+            inProgressAttempt.setCleanCodeScore(cleanCode);
+            inProgressAttempt.setTotalScore(totalScore);
+            inProgressAttempt.setIsPassedThreshold(isPassed);
+            inProgressAttempt.setAiCodeFlagged(false);
+            inProgressAttempt.setSubmittedAt(Instant.now());
+            attempt = testAttemptRepository.save(inProgressAttempt);
+        } else {
+            attempt = testAttemptRepository.save(TestAttempt.builder()
+                    .jobPostingId(jobId)
+                    .technicalTestId(test.getId())
+                    .candidateId(candidateId)
+                    .decree13ConsentAccepted(true)
+                    .consentAcceptedAt(Instant.now())
+                    .submittedCodeSanitized(sanitizedCode)
+                    .testcasePassRate(passRate)
+                    .cleanCodeScore(cleanCode)
+                    .totalScore(totalScore)
+                    .isPassedThreshold(isPassed)
+                    .aiCodeFlagged(false)
+                    .isRetakeAttempt(false)
+                    .submittedAt(Instant.now())
+                    .build());
+        }
 
         // Proctoring log with 90 days retention (BR-12, BR-13)
         ProctoringLog log = ProctoringLog.builder()

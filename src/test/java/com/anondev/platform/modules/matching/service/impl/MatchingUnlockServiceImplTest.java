@@ -105,7 +105,7 @@ class MatchingUnlockServiceImplTest {
         UUID attemptId = UUID.randomUUID();
 
         Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
-        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).status("ACTIVE").build();
         TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
 
         when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
@@ -140,7 +140,7 @@ class MatchingUnlockServiceImplTest {
         UUID attemptId = UUID.randomUUID();
 
         Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
-        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).status("ACTIVE").build();
         TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
         InterviewInvitation existing = InterviewInvitation.builder().id(UUID.randomUUID()).jobPostingId(jobId)
                 .candidateId(candidateId).invitationStatus("REJECTED").build();
@@ -172,7 +172,7 @@ class MatchingUnlockServiceImplTest {
         UUID attemptId = UUID.randomUUID();
 
         Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
-        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).build();
+        JobPosting job = JobPosting.builder().id(jobId).companyId(companyId).status("ACTIVE").build();
         TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
         InterviewInvitation existing = InterviewInvitation.builder().id(UUID.randomUUID()).jobPostingId(jobId)
                 .candidateId(candidateId).invitationStatus("EXPIRED").build();
@@ -194,6 +194,44 @@ class MatchingUnlockServiceImplTest {
         assertTrue(ex.getMessage().contains("EXPIRED"));
         verifyNoInteractions(billingService);
         verify(invitationRepository, never()).save(any());
+    }
+
+    @Test
+    void sendInvitation_allowsExpiredWithinGraceWindow_andBlocksArchivedOrClosed() {
+        UUID companyId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        UUID candidateId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+
+        Company company = Company.builder().id(companyId).isTaxVerified(true).isBlockedByOverdueStatus(false).build();
+        TestAttempt attempt = TestAttempt.builder().id(attemptId).jobPostingId(jobId).candidateId(candidateId).isPassedThreshold(true).build();
+        SendInvitationRequest req = SendInvitationRequest.builder()
+                .jobPostingId(jobId).candidateId(candidateId).testAttemptId(attemptId).invitationMessage("Hi").expiryHours(48).build();
+
+        when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
+
+        // ARCHIVED must be blocked
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(
+                JobPosting.builder().id(jobId).companyId(companyId).status("ARCHIVED").build()));
+        assertThrows(BusinessException.class, () -> service.sendInvitation(companyId, req));
+
+        // CLOSED must be blocked
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(
+                JobPosting.builder().id(jobId).companyId(companyId).status("CLOSED").build()));
+        assertThrows(BusinessException.class, () -> service.sendInvitation(companyId, req));
+
+        // EXPIRED within 30 days grace window must be allowed
+        when(jobPostingRepository.findById(jobId)).thenReturn(Optional.of(
+                JobPosting.builder().id(jobId).companyId(companyId).status("EXPIRED")
+                        .expiresAt(Instant.now().minus(5, ChronoUnit.DAYS)).build()));
+        when(testAttemptRepository.findById(attemptId)).thenReturn(Optional.of(attempt));
+        when(invitationRepository.findByJobPostingIdAndCandidateId(jobId, candidateId)).thenReturn(Optional.empty());
+        when(billingService.holdForInvitation(companyId)).thenReturn(new InvitationHoldResult("WALLET_CREDIT", BigDecimal.valueOf(100000)));
+        when(aiSanitizerService.sanitizeText("Hi")).thenReturn("Hi");
+        when(invitationRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        InterviewInvitation saved = service.sendInvitation(companyId, req);
+        assertEquals("PENDING", saved.getInvitationStatus());
     }
 
     @Test

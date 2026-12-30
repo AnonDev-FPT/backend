@@ -207,6 +207,15 @@ public class MatchingUnlockServiceImpl implements MatchingUnlockService {
         if (!job.getCompanyId().equals(companyId)) {
             throw new BusinessException("Unauthorized: Job posting does not belong to your company.");
         }
+        String jobStatus = job.getStatus() != null ? job.getStatus().toUpperCase() : "";
+        if (!List.of("ACTIVE", "PAUSED", "EXPIRED").contains(jobStatus)) {
+            throw new BusinessException("Không thể gửi lời mời mới cho tin tuyển dụng ở trạng thái " + jobStatus + ".");
+        }
+        if ("EXPIRED".equals(jobStatus)
+                && job.getExpiresAt() != null
+                && job.getExpiresAt().isBefore(Instant.now().minus(30, ChronoUnit.DAYS))) {
+            throw new BusinessException("Tin tuyển dụng đã quá 30 ngày hậu kỳ (đã lưu trữ), không thể gửi lời mời mới.");
+        }
 
         TestAttempt attempt = testAttemptRepository.findById(request.getTestAttemptId())
                 .orElseThrow(() -> new BusinessException("Test attempt not found"));
