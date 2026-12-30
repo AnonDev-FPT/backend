@@ -20,13 +20,28 @@ public class CompanyProfileResponse {
     private String businessLicenseUrl;
     private Boolean isTaxVerified;
     private Boolean hasUsedFreeJob;
+    private Integer freeJobRefundCount;
     private BigDecimal creditBalance;
     private BigDecimal heldCreditBalance;
     private Integer statusUpdateCounter;
     private Boolean isBlockedByOverdueStatus;
+    private String activePlanCode;
+    private String activePlanName;
+    private Integer maxConcurrentJobs;
+    private Long usedJobSlots;
     private Instant createdAt;
 
     public static CompanyProfileResponse fromEntity(Company entity) {
+        return fromEntity(entity, null, null, null, null);
+    }
+
+    public static CompanyProfileResponse fromEntity(
+            Company entity,
+            String activePlanCode,
+            String activePlanName,
+            Integer maxConcurrentJobs,
+            Long usedJobSlots
+    ) {
         if (entity == null) {
             return null;
         }
@@ -38,12 +53,16 @@ public class CompanyProfileResponse {
                 .businessLicenseUrl(entity.getBusinessLicenseUrl())
                 .isTaxVerified(entity.getIsTaxVerified())
                 .hasUsedFreeJob(entity.getHasUsedFreeJob())
+                .freeJobRefundCount(entity.getFreeJobRefundCount() != null ? entity.getFreeJobRefundCount() : 0)
                 .creditBalance(entity.getCreditBalance())
                 .heldCreditBalance(entity.getHeldCreditBalance())
                 .statusUpdateCounter(entity.getStatusUpdateCounter())
                 .isBlockedByOverdueStatus(entity.getIsBlockedByOverdueStatus())
+                .activePlanCode(activePlanCode)
+                .activePlanName(activePlanName)
+                .maxConcurrentJobs(maxConcurrentJobs)
+                .usedJobSlots(usedJobSlots)
                 .createdAt(entity.getCreatedAt())
                 .build();
     }
 }
-

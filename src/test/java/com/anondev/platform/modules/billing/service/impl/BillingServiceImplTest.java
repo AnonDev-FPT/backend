@@ -62,9 +62,47 @@ class BillingServiceImplTest {
         JobFundingResult result = billingService.chargeForJobPosting(companyId, "Senior Java", 2);
 
         assertEquals("SUBSCRIPTION_SLOT", result.fundingSource());
+        assertEquals("PRO", result.billingPlanCode());
         assertTrue(result.priorityDisplay());
         assertFalse(company.getHasUsedFreeJob());
         verifyNoInteractions(walletTransactionRepository);
+    }
+
+    @Test
+    void refundCancelledJob_handlesSinglePurchaseAndFreeTrialCapAndSlotRelease() {
+        UUID companyId = UUID.randomUUID();
+        UUID jobId = UUID.randomUUID();
+        Company company = Company.builder()
+                .id(companyId)
+                .creditBalance(BigDecimal.valueOf(50000))
+                .hasUsedFreeJob(true)
+                .freeJobRefundCount(0)
+                .build();
+
+        when(companyRepository.findByIdForUpdate(companyId)).thenReturn(Optional.of(company));
+
+        // SINGLE_PURCHASE refunds 100k into wallet + logs WalletTransaction
+        String singleOutcome = billingService.refundCancelledJob(companyId, jobId, "Backend Java", "SINGLE_PURCHASE");
+        assertEquals("WALLET_REFUNDED", singleOutcome);
+        assertEquals(BigDecimal.valueOf(150000), company.getCreditBalance());
+        verify(walletTransactionRepository, times(1)).save(any(WalletTransaction.class));
+
+        // FREE_TRIAL restores once (freeJobRefundCount: 0 -> 1)
+        String freeFirst = billingService.refundCancelledJob(companyId, jobId, "Free Job 1", "FREE_TRIAL");
+        assertEquals("FREE_TRIAL_RESTORED", freeFirst);
+        assertFalse(company.getHasUsedFreeJob());
+        assertEquals(1, company.getFreeJobRefundCount());
+
+        // Second FREE_TRIAL refund blocked by anti-abuse cap (1/MST)
+        company.setHasUsedFreeJob(true);
+        String freeSecond = billingService.refundCancelledJob(companyId, jobId, "Free Job 2", "FREE_TRIAL");
+        assertEquals("FREE_TRIAL_REFUND_LIMIT_REACHED", freeSecond);
+        assertTrue(company.getHasUsedFreeJob());
+        assertEquals(1, company.getFreeJobRefundCount());
+
+        // SUBSCRIPTION_SLOT simply releases slot
+        String slotOutcome = billingService.refundCancelledJob(companyId, jobId, "Slot Job", "SUBSCRIPTION_SLOT");
+        assertEquals("SUBSCRIPTION_SLOT_RELEASED", slotOutcome);
     }
 
     @Test

@@ -32,4 +32,12 @@ public interface InterviewInvitationRepository extends JpaRepository<InterviewIn
 
     @Query("SELECT CASE WHEN COUNT(i) > 0 THEN true ELSE false END FROM InterviewInvitation i WHERE i.companyId = :companyId AND i.invitationStatus = 'ACCEPTED_UNLOCKED' AND i.postUnlockHiringStatus = 'AWAITING_UPDATE' AND i.statusUpdateDeadline IS NOT NULL AND i.statusUpdateDeadline < :now")
     boolean existsOverdueStatusInvitationsByCompanyId(@Param("companyId") UUID companyId, @Param("now") Instant now);
+
+    @Query("""
+        SELECT i.jobPostingId, COUNT(i.id)
+        FROM InterviewInvitation i
+        WHERE i.jobPostingId IN :jobIds AND i.invitationStatus = 'ACCEPTED_UNLOCKED'
+        GROUP BY i.jobPostingId
+    """)
+    List<Object[]> countUnlockedByJobPostingIds(@Param("jobIds") Collection<UUID> jobIds);
 }

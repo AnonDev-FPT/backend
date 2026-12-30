@@ -194,7 +194,7 @@ public class BillingServiceImpl implements BillingService {
             int maxJobs = plan.getMaxConcurrentJobs() != null ? plan.getMaxConcurrentJobs() : 0;
             if (currentActiveJobs < maxJobs) {
                 boolean priority = Boolean.TRUE.equals(plan.getHasPriorityDisplay());
-                return new JobFundingResult("SUBSCRIPTION_SLOT", priority);
+                return new JobFundingResult("SUBSCRIPTION_SLOT", priority, plan.getPlanCode());
             }
         }
 
@@ -202,7 +202,7 @@ public class BillingServiceImpl implements BillingService {
         if (!Boolean.TRUE.equals(company.getHasUsedFreeJob())) {
             company.setHasUsedFreeJob(true);
             companyRepository.save(company);
-            return new JobFundingResult("FREE_TRIAL", false);
+            return new JobFundingResult("FREE_TRIAL", false, null);
         }
 
         // Priority 3: Single purchase from wallet credit (BR-25)
@@ -225,7 +225,47 @@ public class BillingServiceImpl implements BillingService {
                 .description("Single job purchase fee for posting: " + jobTitle)
                 .build());
 
-        return new JobFundingResult("SINGLE_PURCHASE", false);
+        return new JobFundingResult("SINGLE_PURCHASE", false, null);
+    }
+
+    @Override
+    @Transactional
+    public String refundCancelledJob(UUID companyId, UUID jobId, String jobTitle, String fundingSource) {
+        Company company = companyRepository.findByIdForUpdate(companyId)
+                .orElseThrow(() -> new BusinessException("Company not found"));
+
+        if ("SINGLE_PURCHASE".equalsIgnoreCase(fundingSource)) {
+            BigDecimal newBalance = nonNullAmount(company.getCreditBalance()).add(SINGLE_JOB_FEE);
+            company.setCreditBalance(newBalance);
+            companyRepository.save(company);
+
+            walletTransactionRepository.save(WalletTransaction.builder()
+                    .companyId(company.getId())
+                    .transactionType("JOB_CANCEL_REFUND")
+                    .amount(SINGLE_JOB_FEE)
+                    .paymentGateway("INTERNAL_WALLET")
+                    .referenceId(jobId)
+                    .description("100% refund for cancelling job within 48h (0 attempts): " + jobTitle)
+                    .build());
+            return "WALLET_REFUNDED";
+        }
+
+        if ("FREE_TRIAL".equalsIgnoreCase(fundingSource)) {
+            int refundedCount = company.getFreeJobRefundCount() != null ? company.getFreeJobRefundCount() : 0;
+            if (refundedCount < 1) {
+                company.setHasUsedFreeJob(false);
+                company.setFreeJobRefundCount(refundedCount + 1);
+                companyRepository.save(company);
+                return "FREE_TRIAL_RESTORED";
+            }
+            return "FREE_TRIAL_REFUND_LIMIT_REACHED";
+        }
+
+        if ("SUBSCRIPTION_SLOT".equalsIgnoreCase(fundingSource)) {
+            return "SUBSCRIPTION_SLOT_RELEASED";
+        }
+
+        return "NO_REFUND";
     }
 
     @Override

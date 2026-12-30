@@ -26,6 +26,8 @@ public interface BillingService {
 
     JobFundingResult chargeForJobPosting(UUID companyId, String jobTitle, long currentActiveJobs);
 
+    String refundCancelledJob(UUID companyId, UUID jobId, String jobTitle, String fundingSource);
+
     InvitationHoldResult holdForInvitation(UUID companyId);
 
     void releaseInvitationHold(UUID companyId, String billingMethod, BigDecimal unlockFeeCharged, Instant sentAt);
